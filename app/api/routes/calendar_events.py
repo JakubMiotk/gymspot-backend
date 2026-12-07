@@ -1,3 +1,5 @@
+from datetime import date, timedelta
+
 from fastapi import APIRouter, Depends, HTTPException
 from sqlalchemy.orm import Session, aliased
 
@@ -63,6 +65,29 @@ def create_event(data: CalendarEventCreate, db: Session = Depends(get_db), curre
     db.commit()
     db.refresh(event)
     return _event_output(db, event)
+
+
+@router.post("/weekly", response_model=list[CalendarEventOut], status_code=201)
+def create_weekly_events(data: CalendarEventCreate, db: Session = Depends(get_db), current_user: User = Depends(get_current_user)):
+    _validate_user(db, data.user_id)
+    year_end = date(data.start_date.year, 12, 31)
+    count = (year_end - data.start_date.date()).days // 7 + 1
+    events = [
+        CalendarEvent(
+            type=data.type,
+            start_date=data.start_date + timedelta(weeks=week),
+            end_date=data.end_date + timedelta(weeks=week),
+            user_id=data.user_id,
+            trainer_id=current_user.id,
+        )
+        for week in range(count)
+    ]
+    db.add_all(events)
+    db.flush()
+    person = db.query(Person).filter(Person.user_id == data.user_id).first()
+    result = [_serialize_event(event, person, []) for event in events]
+    db.commit()
+    return result
 
 
 @router.get("/{event_id}", response_model=CalendarEventOut)
