@@ -3,6 +3,7 @@ import json
 import os
 import unittest
 from datetime import datetime
+from unittest.mock import patch
 
 os.environ.setdefault("DB_URL", "sqlite://")
 os.environ.setdefault("SECRET_KEY", "test")
@@ -13,11 +14,14 @@ os.environ.setdefault("VAPID_EMAIL", "test@example.com")
 from fastapi import FastAPI, HTTPException
 from pydantic import ValidationError
 from sqlalchemy import create_engine, event
+from sqlalchemy.dialects import mysql
 from sqlalchemy.orm import sessionmaker
 from sqlalchemy.pool import StaticPool
+from sqlalchemy.schema import CreateTable
 
 from app.api.routes.calendar_events import assign_training, create_event, create_weekly_events, delete_event, get_event, list_events, list_event_trainings, router, update_event
-from app.core.deps import get_current_user
+from app.api.routes.trainings import create_new_training, router as trainings_router
+from app.core.deps import get_current_person, get_current_user
 from app.db.base import Base
 from app.db.session import get_db
 from app.models.calendar_event import CalendarEvent
@@ -55,6 +59,126 @@ class CalendarEventsTest(unittest.TestCase):
     def tearDown(self):
         self.db.close()
         self.engine.dispose()
+
+    def test_mysql_schema_generates_event_ids(self):
+        ddl = str(CreateTable(CalendarEvent.__table__).compile(dialect=mysql.dialect()))
+        self.assertRegex(ddl, r"\bid\s+INTEGER\s+NOT NULL\s+AUTO_INCREMENT\b")
+
+    def test_create_training_for_event_validates_owner_and_client(self):
+        event = create_event(self.data, self.db, self.trainer)
+        trainer_person = self.db.query(Person).filter(Person.user_id == self.trainer.id).one()
+        client_person = self.db.query(Person).filter(Person.user_id == self.client.id).one()
+        data = TrainingCreate(trainer_id=0, client_id=client_person.id, training_date=datetime(2026, 12, 8, 10), exercises=[])
+        created = create_new_training(data, self.db, trainer_person, event.id)
+        self.assertEqual(created.calendar_event_id, event.id)
+        self.assertEqual(created.trainer_id, trainer_person.id)
+        wrong_client = data.model_copy(update={"client_id": trainer_person.id})
+        with self.assertRaises(HTTPException) as error:
+            create_new_training(wrong_client, self.db, trainer_person, event.id)
+        self.assertEqual(error.exception.status_code, 400)
+        other_person = Person(user_id=self.other.id, first_name="Inny", last_name="Trener", gender="M")
+        self.db.add(other_person)
+        self.db.flush()
+        with self.assertRaises(HTTPException) as error:
+            create_new_training(data, self.db, other_person, event.id)
+        self.assertEqual(error.exception.status_code, 403)
+
+    def test_create_training_for_event_rolls_back_on_exercise_failure(self):
+        calendar_event = create_event(self.data, self.db, self.trainer)
+        trainer_person = self.db.query(Person).filter(Person.user_id == self.trainer.id).one()
+        client_person = self.db.query(Person).filter(Person.user_id == self.client.id).one()
+        data = TrainingCreate(trainer_id=0, client_id=client_person.id, training_date=datetime(2026, 12, 8, 10), exercises=[{"exercise_id": 1, "exercise_order": 0, "sets": []}])
+
+        def fail_exercise(mapper, connection, target):
+            raise RuntimeError("exercise insert failed")
+
+        event.listen(TrainingExercise, "before_insert", fail_exercise)
+        try:
+            with self.assertRaises(RuntimeError):
+                create_new_training(data, self.db, trainer_person, calendar_event.id)
+            self.db.rollback()
+            self.assertEqual(self.db.query(Training).filter(Training.calendar_event_id == calendar_event.id).count(), 0)
+        finally:
+            event.remove(TrainingExercise, "before_insert", fail_exercise)
+
+    def test_create_training_for_event_resolves_new_and_existing_exercises(self):
+        calendar_event = create_event(self.data, self.db, self.trainer)
+        trainer_person = self.db.query(Person).filter(Person.user_id == self.trainer.id).one()
+        client_person = self.db.query(Person).filter(Person.user_id == self.client.id).one()
+        existing = Exercise(exercise_name="Przysiad")
+        self.db.add(existing)
+        self.db.commit()
+        data = TrainingCreate(trainer_id=0, client_id=client_person.id, training_date=datetime(2026, 12, 8, 10), exercises=[
+            {"exercise_name": "przysiad", "exercise_order": 0, "sets": []},
+            {"exercise_name": "Nowe ćwiczenie", "exercise_order": 1, "sets": []},
+        ])
+        with patch("app.services.training_service.send_push_notification_to_person"):
+            created = create_new_training(data, self.db, trainer_person, calendar_event.id)
+        self.assertEqual(created.exercises[0].exercise_id, existing.id)
+        new_exercise = self.db.query(Exercise).filter(Exercise.exercise_name == "Nowe ćwiczenie").one()
+        self.assertEqual(created.exercises[1].exercise_id, new_exercise.id)
+        self.assertEqual(created.calendar_event_id, calendar_event.id)
+
+    def test_create_training_without_event_resolves_exercise_name(self):
+        trainer_person = self.db.query(Person).filter(Person.user_id == self.trainer.id).one()
+        client_person = self.db.query(Person).filter(Person.user_id == self.client.id).one()
+        data = TrainingCreate(trainer_id=0, client_id=client_person.id, training_date=datetime(2026, 12, 8, 10), exercises=[
+            {"exercise_name": "Nowe ćwiczenie", "exercise_order": 0, "sets": []},
+        ])
+        with patch("app.services.training_service.send_push_notification_to_person"):
+            created = create_new_training(data, self.db, trainer_person)
+        exercise = self.db.query(Exercise).filter(Exercise.exercise_name == "Nowe ćwiczenie").one()
+        self.assertEqual(created.exercises[0].exercise_id, exercise.id)
+
+    def test_create_training_rejects_missing_exercise_reference(self):
+        trainer_person = self.db.query(Person).filter(Person.user_id == self.trainer.id).one()
+        client_person = self.db.query(Person).filter(Person.user_id == self.client.id).one()
+        data = TrainingCreate(trainer_id=0, client_id=client_person.id, training_date=datetime(2026, 12, 8, 10), exercises=[
+            {"exercise_order": 0, "sets": []},
+        ])
+        with self.assertRaises(HTTPException) as error:
+            create_new_training(data, self.db, trainer_person)
+        self.assertEqual(error.exception.status_code, 400)
+        self.db.rollback()
+        self.assertEqual(self.db.query(Training).count(), 1)
+
+    def test_create_training_endpoint_accepts_event_query(self):
+        calendar_event = create_event(self.data, self.db, self.trainer)
+        trainer_person = self.db.query(Person).filter(Person.user_id == self.trainer.id).one()
+        client_person = self.db.query(Person).filter(Person.user_id == self.client.id).one()
+        app = FastAPI()
+        app.include_router(trainings_router, prefix="/trainings")
+        app.dependency_overrides[get_db] = lambda: self.db
+        app.dependency_overrides[get_current_person] = lambda: trainer_person
+        payload = {"trainer_id": 0, "client_id": client_person.id, "training_date": "2026-12-08T10:15:00", "exercises": [
+            {"exercise_name": "Przysiad", "exercise_order": 0, "sets": []},
+        ]}
+
+        async def post():
+            messages = []
+
+            async def receive():
+                return {"type": "http.request", "body": json.dumps(payload).encode(), "more_body": False}
+
+            async def send(message):
+                messages.append(message)
+
+            await app({
+                "type": "http", "asgi": {"version": "3.0"}, "http_version": "1.1",
+                "method": "POST", "scheme": "http", "path": "/trainings/", "raw_path": b"/trainings/",
+                "query_string": f"calendar_event_id={calendar_event.id}".encode(),
+                "headers": [(b"content-type", b"application/json")],
+                "client": ("test", 1234), "server": ("test", 80),
+            }, receive, send)
+            return messages[0]["status"], json.loads(messages[1]["body"])
+
+        with patch("app.services.training_service.send_push_notification_to_person"):
+            status, response = asyncio.run(post())
+        self.assertEqual(status, 200)
+        self.assertEqual(response["calendar_event_id"], calendar_event.id)
+        self.assertEqual(response["training_date"], "2026-12-08T10:15:00")
+        exercise = self.db.query(Exercise).filter(Exercise.exercise_name == "Przysiad").one()
+        self.assertEqual(response["exercises"][0]["exercise_id"], exercise.id)
 
     def test_create_assign_and_delete(self):
         event = create_event(self.data, self.db, self.trainer)

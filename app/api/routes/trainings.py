@@ -4,6 +4,7 @@ from typing import List
 
 from app.db.session import get_db
 from app.core.deps import get_current_person
+from app.models.calendar_event import CalendarEvent
 from app.models.person import Person
 from app.schemas.training import TrainingCompletionPreview, TrainingCreate, TrainingDateUpdate, TrainingOut, TrainingStatusUpdate
 from app.services.training_service import (
@@ -30,9 +31,22 @@ def _validate_client_person(db: Session, person_id: int) -> None:
 def create_new_training(
     training: TrainingCreate,
     db: Session = Depends(get_db),
-    current_person: Person = Depends(get_current_person)):
+    current_person: Person = Depends(get_current_person),
+    calendar_event_id: int | None = None):
     _validate_client_person(db, training.client_id)
-    return create_training(db, training.model_copy(update={"trainer_id": current_person.id}))
+    if calendar_event_id is not None:
+        event = db.query(CalendarEvent).filter(CalendarEvent.id == calendar_event_id).first()
+        if event is None:
+            raise HTTPException(status_code=404, detail="Nie znaleziono wydarzenia")
+        if event.trainer_id != current_person.user_id:
+            raise HTTPException(status_code=403, detail="Tylko autor może przypisać plan do wydarzenia")
+        client = db.query(Person).filter(Person.id == training.client_id).first()
+        if event.type != "training" or client is None or client.user_id != event.user_id:
+            raise HTTPException(status_code=400, detail="Plan musi dotyczyć uczestnika wydarzenia typu trening")
+    try:
+        return create_training(db, training.model_copy(update={"trainer_id": current_person.id}), calendar_event_id=calendar_event_id)
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc))
 
 @router.get("/{training_id}", response_model=TrainingOut)
 def read_training(

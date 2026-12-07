@@ -140,11 +140,11 @@ def _add_exercises_to_training(
     for exercise_data in training_data.exercises:
         resolved_exercise_id = exercise_data.exercise_id
 
-        if resolve_exercise_ids:
+        if resolve_exercise_ids or resolved_exercise_id is None or resolved_exercise_id <= 0:
             resolved_exercise_id = _resolve_or_create_exercise_id(
                 db,
                 exercise_name=exercise_data.exercise_name,
-                fallback_exercise_id=exercise_data.exercise_id,
+                fallback_exercise_id=exercise_data.exercise_id if exercise_data.exercise_id and exercise_data.exercise_id > 0 else None,
             )
 
         exercise = TrainingExercise(
@@ -173,10 +173,11 @@ def _add_exercises_to_training(
 # CREATE / UPDATE
 # =========================
 
-def create_training(db: Session, training_data: TrainingCreate):
+def create_training(db: Session, training_data: TrainingCreate, calendar_event_id: int | None = None):
     training = Training(
         trainer_id=training_data.trainer_id,
         client_id=training_data.client_id,
+        calendar_event_id=calendar_event_id,
         training_date=training_data.training_date,
         note=training_data.note
     )
@@ -184,7 +185,7 @@ def create_training(db: Session, training_data: TrainingCreate):
     db.add(training)
     db.flush()
 
-    _add_exercises_to_training(db, training.id, training_data)
+    _add_exercises_to_training(db, training.id, training_data, resolve_exercise_ids=calendar_event_id is not None)
 
     db.commit()
     db.refresh(training)
