@@ -12,7 +12,8 @@ from app.services.measurement_service import (
     get_measurement,
     get_person_measurements,
     update_measurement,
-    delete_measurement
+    delete_measurement,
+    get_unassigned_measurements
 )
 
 router = APIRouter(tags=["measurements"])
@@ -27,6 +28,15 @@ def create_new_measurement(
     person_id = measurement.person_id if current_user.role == "trainer" else current_person.id
     measurement_data = measurement.model_copy(update={"person_id": person_id})
     return create_measurement(db, measurement_data)
+
+@router.get("/unassigned", response_model=List[MeasurementOut])
+def read_unassigned_measurements(
+    db: Session = Depends(get_db),
+    current_user: User = Depends(get_current_user),
+    current_person: Person = Depends(get_current_person)):
+    if current_user.role != "trainer":
+        raise HTTPException(status_code=403, detail="Brak uprawnień")
+    return get_unassigned_measurements(db)
 
 # Pobranie wszystkich pomiarów dla użytkownika
 @router.get("/person/{person_id}", response_model=List[MeasurementOut])

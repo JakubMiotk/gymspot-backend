@@ -19,6 +19,7 @@ class TrainingOut(TrainingBase):
     id: int
     created_at: datetime
     status: str
+    calendar_event_id: int | None = None
     exercises: List[TrainingExerciseOut] = []
 
     class Config:

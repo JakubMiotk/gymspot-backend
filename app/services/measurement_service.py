@@ -58,6 +58,13 @@ def get_measurement(db: Session, measurement_id: int):
         Measurement.id == measurement_id
     ).first()
 
+def get_unassigned_measurements(
+    db: Session
+) -> List[Measurement]:
+
+    return db.query(Measurement).filter(
+        Measurement.person_id == None
+    ).order_by(Measurement.date.desc()).all()
 
 def get_person_measurements(
     db: Session,

@@ -20,6 +20,7 @@ class Training(Base):
 
     trainer_id = Column(Integer, ForeignKey("persons.id"), nullable=False)
     client_id = Column(Integer, ForeignKey("persons.id"), nullable=False)
+    calendar_event_id = Column(Integer, ForeignKey("calendar_events.id"), nullable=True)
 
     created_at = Column(DateTime, server_default=func.now(), nullable=False)
     training_date = Column(DateTime, nullable=False)

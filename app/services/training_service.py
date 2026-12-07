@@ -89,6 +89,7 @@ def _map_trainings_list(db: Session, trainings):
             "id": t.id,
             "trainer_id": t.trainer_id,
             "client_id": t.client_id,
+            "calendar_event_id": t.calendar_event_id,
             "created_at": t.created_at,
             "training_date": t.training_date,
             "note": t.note,
@@ -208,6 +209,11 @@ def update_training(db: Session, training_id: int, training_data: TrainingCreate
     if not training:
         return None
 
+    if training.calendar_event_id is not None and (
+        training.trainer_id != training_data.trainer_id or training.client_id != training_data.client_id
+    ):
+        raise ValueError("Przed zmianą trenera lub podopiecznego odłącz plan od wydarzenia")
+
     training.trainer_id = training_data.trainer_id
     training.client_id = training_data.client_id
     training.training_date = training_data.training_date
@@ -250,6 +256,7 @@ def get_training(db: Session, training_id: int):
         "id": training.id,
         "trainer_id": training.trainer_id,
         "client_id": training.client_id,
+        "calendar_event_id": training.calendar_event_id,
         "created_at": training.created_at,
         "training_date": training.training_date,
         "note": training.note,

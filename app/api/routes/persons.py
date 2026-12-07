@@ -159,7 +159,6 @@ def link_person_endpoint(
     user_id: int,
     updatedData: PersonLink,
     db: Session = Depends(get_db),
-    current_user: User = Depends(get_current_trainer),
 ):
     user = db.query(User).filter(User.id == user_id).first()
     if not user:
