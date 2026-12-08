@@ -6,6 +6,7 @@ from app.db.session import get_db
 from app.core.deps import get_current_person
 from app.models.calendar_event import CalendarEvent
 from app.models.person import Person
+from app.models.training import Training
 from app.schemas.training import TrainingCompletionPreview, TrainingCreate, TrainingDateUpdate, TrainingOut, TrainingStatusUpdate
 from app.services.training_service import (
     create_training,
@@ -27,6 +28,17 @@ def _validate_client_person(db: Session, person_id: int) -> None:
     if not db.query(Person.id).filter(Person.id == person_id).first():
         raise HTTPException(status_code=404, detail="Nie znaleziono profilu podopiecznego")
 
+
+def _validate_calendar_event(db: Session, event_id: int, client_id: int, current_person: Person):
+    event = db.query(CalendarEvent).filter(CalendarEvent.id == event_id).first()
+    if event is None:
+        raise HTTPException(status_code=404, detail="Nie znaleziono wydarzenia")
+    if event.trainer_id != current_person.user_id:
+        raise HTTPException(status_code=403, detail="Tylko autor może przypisać plan do wydarzenia")
+    if event.type != "training" or client_id != event.person_id:
+        raise HTTPException(status_code=400, detail="Plan musi dotyczyć uczestnika wydarzenia typu trening")
+    return event
+
 @router.post("/", response_model=TrainingOut)
 def create_new_training(
     training: TrainingCreate,
@@ -34,15 +46,12 @@ def create_new_training(
     current_person: Person = Depends(get_current_person),
     calendar_event_id: int | None = None):
     _validate_client_person(db, training.client_id)
+    if calendar_event_id is not None and training.calendar_event_id is not None and calendar_event_id != training.calendar_event_id:
+        raise HTTPException(status_code=400, detail="Podano różne wydarzenia")
+    calendar_event_id = calendar_event_id if calendar_event_id is not None else training.calendar_event_id
     if calendar_event_id is not None:
-        event = db.query(CalendarEvent).filter(CalendarEvent.id == calendar_event_id).first()
-        if event is None:
-            raise HTTPException(status_code=404, detail="Nie znaleziono wydarzenia")
-        if event.trainer_id != current_person.user_id:
-            raise HTTPException(status_code=403, detail="Tylko autor może przypisać plan do wydarzenia")
-        client = db.query(Person).filter(Person.id == training.client_id).first()
-        if event.type != "training" or client is None or client.user_id != event.user_id:
-            raise HTTPException(status_code=400, detail="Plan musi dotyczyć uczestnika wydarzenia typu trening")
+        event = _validate_calendar_event(db, calendar_event_id, training.client_id, current_person)
+        training = training.model_copy(update={"training_date": event.start_date})
     try:
         return create_training(db, training.model_copy(update={"trainer_id": current_person.id}), calendar_event_id=calendar_event_id)
     except ValueError as exc:
@@ -75,6 +84,15 @@ def update_existing_training(
 ):
     try:
         _validate_client_person(db, training.client_id)
+        if "calendar_event_id" in training.model_fields_set:
+            existing_training = db.query(Training).filter(Training.id == training_id).first()
+            if not existing_training:
+                raise HTTPException(status_code=404, detail="Nie znaleziono treningu")
+            if existing_training.trainer_id != current_person.id:
+                raise HTTPException(status_code=403, detail="Tylko trener prowadzący może zmienić wydarzenie")
+            if training.calendar_event_id is not None:
+                event = _validate_calendar_event(db, training.calendar_event_id, training.client_id, current_person)
+                training = training.model_copy(update={"training_date": event.start_date})
         updated_training = update_training(
             db,
             training_id,

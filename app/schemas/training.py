@@ -14,6 +14,7 @@ class TrainingBase(BaseModel):
 
 class TrainingCreate(TrainingBase):
     exercises: List[TrainingExerciseCreate]
+    calendar_event_id: int | None = None
 
 class TrainingOut(TrainingBase):
     id: int

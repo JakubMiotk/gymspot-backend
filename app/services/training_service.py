@@ -210,7 +210,7 @@ def update_training(db: Session, training_id: int, training_data: TrainingCreate
     if not training:
         return None
 
-    if training.calendar_event_id is not None and (
+    if training.calendar_event_id is not None and "calendar_event_id" not in training_data.model_fields_set and (
         training.trainer_id != training_data.trainer_id or training.client_id != training_data.client_id
     ):
         raise ValueError("Przed zmianą trenera lub podopiecznego odłącz plan od wydarzenia")
@@ -219,6 +219,8 @@ def update_training(db: Session, training_id: int, training_data: TrainingCreate
     training.client_id = training_data.client_id
     training.training_date = training_data.training_date
     training.note = training_data.note
+    if "calendar_event_id" in training_data.model_fields_set:
+        training.calendar_event_id = training_data.calendar_event_id
 
     training.exercises.clear()
     db.flush()
@@ -277,7 +279,7 @@ def get_trainings_for_client(db: Session, client_id: int, offset: int = 0, limit
             .selectinload(TrainingExercise.sets)
         )
         .filter(Training.client_id == client_id)
-        .order_by(Training.training_date.desc())
+        .order_by(Training.created_at.desc(), Training.id.desc())
         .offset(safe_offset)
         .limit(safe_limit)
         .all()
@@ -297,7 +299,7 @@ def get_trainings_for_trainer(db: Session, trainer_id: int, offset: int = 0, lim
             .selectinload(TrainingExercise.sets)
         )
         .filter(Training.trainer_id == trainer_id)
-        .order_by(Training.training_date.desc())
+        .order_by(Training.created_at.desc(), Training.id.desc())
         .offset(safe_offset)
         .limit(safe_limit)
         .all()
@@ -314,7 +316,7 @@ def get_trainings_by_status(db: Session, status: str):
             .selectinload(TrainingExercise.sets)
         )
         .filter(Training.status == status)
-        .order_by(Training.training_date.desc())
+        .order_by(Training.created_at.desc(), Training.id.desc())
         .all()
     )
 

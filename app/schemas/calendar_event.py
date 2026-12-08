@@ -8,7 +8,7 @@ class CalendarEventCreate(BaseModel):
     type: Literal["training", "absence"]
     start_date: datetime
     end_date: datetime
-    user_id: int
+    person_id: int
 
     @model_validator(mode="after")
     def validate_dates(self):

@@ -10,5 +10,5 @@ class CalendarEvent(Base):
     type = Column(Enum("training", "absence", name="calendar_event_type"), nullable=False)
     start_date = Column(DateTime, nullable=False)
     end_date = Column(DateTime, nullable=False)
-    user_id = Column(Integer, ForeignKey("users.id"), nullable=False)
+    person_id = Column(Integer, ForeignKey("persons.id"), nullable=False)
     trainer_id = Column(Integer, ForeignKey("users.id"), nullable=False)
