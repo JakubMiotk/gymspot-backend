@@ -175,7 +175,7 @@ async def login(
     if retry_after is not None:
         raise HTTPException(
             status_code=429,
-            detail="Zbyt wiele prób logowania. Spróbuj ponownie później.",
+            detail="Zbyt wiele prób logowania.",
             headers={
                 "Retry-After": str(retry_after)
             },
@@ -221,7 +221,7 @@ async def login(
     if retry_after is not None:
         raise HTTPException(
             status_code=429,
-            detail="Zbyt wiele nieudanych prób logowania. Spróbuj ponownie za minutę.",
+            detail="Zbyt wiele nieudanych prób logowania.",
             headers={
                 "Retry-After": str(retry_after)
             },
