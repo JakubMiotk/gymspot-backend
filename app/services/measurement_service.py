@@ -63,7 +63,7 @@ def get_unassigned_measurements(
 ) -> List[Measurement]:
 
     return db.query(Measurement).filter(
-        Measurement.person_id == None
+        Measurement.person_id.is_(None)
     ).order_by(Measurement.date.desc()).all()
 
 def get_person_measurements(
