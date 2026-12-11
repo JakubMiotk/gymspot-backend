@@ -18,18 +18,9 @@ router = APIRouter()
 # LOGIN PROTECTION
 # ============================================================
 
-# Po każdym błędnym haśle zwiększamy opóźnienie:
-#
-# 1 -> 1s
-# 2 -> 2s
-# 3 -> 4s
-# 4 -> 8s
-# 5 -> 16s
-# 6 -> 32s
-# 7+ -> 60s
-#
-# Dzięki temu nie blokujemy konta całkowicie.
-MAX_LOGIN_DELAY = 60
+# Limit błędnych prób dla jednej nazwy użytkownika.
+FAILED_LOGIN_LIMIT = 3
+FAILED_LOGIN_WINDOW = timedelta(minutes=1)
 
 # Limit requestów z jednego IP.
 IP_RATE_LIMIT = 20
@@ -38,8 +29,8 @@ IP_RATE_WINDOW = timedelta(minutes=1)
 
 _login_lock = Lock()
 
-# username -> liczba ostatnich błędnych logowań
-_failed_logins: dict[str, int] = {}
+# username -> timestampy ostatnich błędnych logowań
+_failed_logins: dict[str, list[datetime]] = {}
 
 # IP -> timestampy requestów
 _ip_requests: dict[str, list[datetime]] = {}
@@ -60,31 +51,43 @@ def _reset_failed_logins(username: str) -> None:
         _failed_logins.pop(username, None)
 
 
-def _get_login_delay(username: str) -> int:
-    """
-    Zwraca aktualne opóźnienie przed kolejną próbą.
-    """
+def _get_failed_login_retry_after(username: str) -> int | None:
     username = _normalize_username(username)
+    now = datetime.now(timezone.utc)
 
     with _login_lock:
-        failed_count = _failed_logins.get(username, 0)
+        attempts = [
+            timestamp
+            for timestamp in _failed_logins.get(username, [])
+            if now - timestamp < FAILED_LOGIN_WINDOW
+        ]
 
-    if failed_count <= 0:
-        return 0
+        if attempts:
+            _failed_logins[username] = attempts
+        else:
+            _failed_logins.pop(username, None)
 
-    return min(
-        2 ** (failed_count - 1),
-        MAX_LOGIN_DELAY,
-    )
+        if len(attempts) < FAILED_LOGIN_LIMIT:
+            return None
+
+        return max(
+            1,
+            ceil((FAILED_LOGIN_WINDOW - (now - attempts[0])).total_seconds()),
+        )
 
 
 def _register_failed_login(username: str) -> None:
     username = _normalize_username(username)
+    now = datetime.now(timezone.utc)
 
     with _login_lock:
-        current = _failed_logins.get(username, 0)
-
-        _failed_logins[username] = current + 1
+        attempts = [
+            timestamp
+            for timestamp in _failed_logins.get(username, [])
+            if now - timestamp < FAILED_LOGIN_WINDOW
+        ]
+        attempts.append(now)
+        _failed_logins[username] = attempts
 
 
 def _check_ip_rate_limit(ip: str) -> int | None:
@@ -214,15 +217,13 @@ async def login(
     # PROGRESSIVE DELAY
     # --------------------------------------------------------
 
-    delay = _get_login_delay(username)
-
-    if delay > 0:
-
+    retry_after = _get_failed_login_retry_after(username)
+    if retry_after is not None:
         raise HTTPException(
             status_code=429,
-            detail="Zbyt wiele nieudanych prób logowania. Spróbuj ponownie później.",
+            detail="Zbyt wiele nieudanych prób logowania. Spróbuj ponownie za minutę.",
             headers={
-                "Retry-After": str(delay)
+                "Retry-After": str(retry_after)
             },
         )
 
@@ -239,7 +240,7 @@ async def login(
     # VERIFY ACCOUNT
     # --------------------------------------------------------
 
-    if not db_user.active:
+    if db_user and not db_user.active:
         raise HTTPException(
             status_code=403,
             detail="Konto jest nieaktywne.",
