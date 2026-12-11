@@ -37,6 +37,31 @@ def read_unassigned_measurements(
         raise HTTPException(status_code=403, detail="Brak uprawnień")
     return get_unassigned_measurements(db)
 
+@router.post("/{measurement_id}/assign/{person_id}", response_model=MeasurementOut)
+def assign_measurement_person(
+    measurement_id: int,
+    person_id: int,
+    db: Session = Depends(get_db),
+    current_user: User = Depends(get_current_user),
+):
+    if current_user.role != "trainer":
+        raise HTTPException(status_code=403, detail="Brak uprawnień")
+
+    measurement = get_measurement(db, measurement_id)
+    if not measurement:
+        raise HTTPException(status_code=404, detail="Nie znaleziono pomiaru")
+    if measurement.person_id is not None:
+        raise HTTPException(status_code=409, detail="Pomiar jest już przypisany")
+
+    person = db.query(Person).filter(Person.id == person_id).first()
+    if not person:
+        raise HTTPException(status_code=404, detail="Nie znaleziono osoby")
+
+    measurement.person_id = person_id
+    db.commit()
+    db.refresh(measurement)
+    return measurement
+
 # Pobranie wszystkich pomiarów dla użytkownika
 @router.get("/person/{person_id}", response_model=List[MeasurementOut])
 def read_measurements_for_person(
